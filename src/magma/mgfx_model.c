@@ -407,6 +407,7 @@ static mgfx_texturing_t *get_texturing(rdpq_mat_t *material)
 
 static void init_material_state(mgfx_material_state_t *material_state, const char *material_name, rdpq_matdb_t *matdb)
 {
+    // TODO: Store individual materials directly instead of matdb
     material_state->rdpq_mat = rdpq_matdb_load(matdb, material_name);
     material_state->geom_flags = get_geom_flags(material_state->rdpq_mat);
     material_state->texturing = get_texturing(material_state->rdpq_mat);
@@ -634,11 +635,6 @@ void mgfx_instance_draw(mgfx_instance_t *instance)
     draw_node_tree(root_node, &drawing_state, false);
 
     // TODO: Alternative code path that sorts by materials first
-}
-
-void mgfx_instance_update(mgfx_instance_t *instance, float deltatime)
-{
-    // TODO
 }
 
 mgfx_node_t *mgfx_node_get_parent(mgfx_node_t *node)

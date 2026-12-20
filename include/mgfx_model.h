@@ -32,7 +32,6 @@ mgfx_model_t *mgfx_instance_get_model(mgfx_instance_t *instance);
 mgfx_node_t *mgfx_instance_get_root_node(mgfx_instance_t *instance);
 mgfx_node_t *mgfx_instance_find_node(mgfx_instance_t *instance, const char *name);
 void mgfx_instance_draw(mgfx_instance_t *instance);
-void mgfx_instance_update(mgfx_instance_t *instance, float deltatime);
 
 mgfx_node_t *mgfx_node_get_parent(mgfx_node_t *node);
 uint32_t mgfx_node_get_children_count(const mgfx_node_t *node);
@@ -56,15 +55,6 @@ mgfx_animation_t *mgfx_model_find_animation(mgfx_model_t *model, const char *nam
 uint32_t mgfx_model_get_skins_count(const mgfx_model_t *model);
 mgfx_skin_t *mgfx_model_get_skin(mgfx_model_t *model, uint32_t index);
 mgfx_skin_t *mgfx_model_find_skin(mgfx_model_t *model, const char *name);
-
-rdpq_matdb_t *mgfx_model_get_matdb(mgfx_model_t *model);
-
-// TODO: animations
-//    a) create mgfx_animation_instance_t from mgfx_animation_t and attach mgfx_instance_t
-//          -> similar to T3D
-//    b) pass mgfx_animation_t into mgfx_instance_t to get animation_handle_t or something
-//          -> might be more intuitive
-//          -> how to handle blending?
 
 #ifdef __cplusplus
 }
