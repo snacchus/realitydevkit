@@ -1,4 +1,4 @@
-#include <libdragon.h>
+#include <rdk.h>
 #include <rspq_profile.h>
 
 #include "scene_data.h"

@@ -5,7 +5,7 @@
 #ifndef DEBUG_OVERLAY_H
 #define DEBUG_OVERLAY_H
 
-#include <libdragon.h>
+#include <rdk.h>
 #include <rspq_profile.h>
 
 #define DEBUG_OVERLAY_FONT_ID           UINT8_MAX
