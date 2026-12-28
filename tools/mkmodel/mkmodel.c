@@ -1262,7 +1262,7 @@ int convert(const char *infn, const char *outfn)
         model->nodes_count++;
     }
     if(model->nodes_count != 0) {
-        model->nodes = calloc(model->nodes_count, sizeof(mgfx_node_t));
+        model->nodes = calloc(model->nodes_count, sizeof(mgfx_node_data_t));
         for(size_t i = 0; i < data->nodes_count; i++) {
             if (flag_verbose) {
                 if (data->nodes[i].name != NULL) {
@@ -1407,7 +1407,7 @@ int main(int argc, char *argv[])
         char* ext = strrchr(basename_noext, '.');
         if (ext) *ext = '\0';
 
-        asprintf(&outfn, "%s/%s.mgfx", outdir, basename_noext);
+        asprintf(&outfn, "%s/%s.model", outdir, basename_noext);
         if (flag_verbose)
             printf("Converting: %s -> %s\n",
                 infn, outfn);

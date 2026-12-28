@@ -8,6 +8,8 @@
 #include "hashtable_internal.h"
 #include "fnv1a.h"
 #include "sprite.h"
+#include "catmull.h"
+#include "dma.h"
 
 typedef uint32_t pipeline_key;
 
@@ -43,11 +45,55 @@ typedef struct mgfx_drawing_state_s {
     int current_material;
 } mgfx_drawing_state_t;
 
-static mgfx_registry_t global_registry;
-static mg_uniform_t texturing_uniform = {0};
+/** @brief Decoded data for a keyframe */
+typedef struct mgfx_decoded_keyframe_s {
+    float time;     ///< Time of keyframe
+    float data[4];  ///< Data for keyframe
+} mgfx_decoded_keyframe_t;
+
+typedef struct mgfx_animator_s {
+    mgfx_animation_t *animation;                                ///< Current animation
+    mgfx_instance_t *target;                                    ///< Target instance
+    float time;                                                 ///< Current time of animation
+    float speed;                                                ///< The speed of an animation
+    bool is_playing;                                            ///< Whether this animation is playing
+    bool is_looping;                                            ///< Whether this animation is looping
+    bool invalid_pose;                                          ///< Whether this animation needs to recalculate a pose
+    bool prev_waiting_frame;                                    ///< Whether there is a previous waiting frame
+    bool done_decoding;                                         ///< Whether there are more keyframes to read
+    uint32_t frame_index;                                       ///< Index of next keyframe to read
+    mgfx_keyframe_t __attribute__((aligned(16))) curr_frame;    ///< Buffer for keyframe waiting to be copied
+    mgfx_decoded_keyframe_t frames[];                           ///< Buffer for decoded keyframes
+} mgfx_animator_t;
+
+typedef struct mgfx_node_s {
+    mgfx_node_data_t *data;
+    mgfx_instance_t *instance;
+    mgfx_transform_t transform;
+    uint32_t flags;
+    mg_matrix_t *rsp_matrices;
+} mgfx_node_t;
+
+typedef struct mgfx_instance_s {
+    mgfx_model_t *model;
+    mgfx_node_t *nodes;
+    uint32_t buffer_count;
+    uint32_t current_buffer;
+} mgfx_instance_t;
 
 #define PTR_DECODE(model, ptr)    ((void*)(((uint8_t*)(model)) + (uint32_t)(ptr)))
 #define PTR_ENCODE(model, ptr)    ((void*)(((uint8_t*)(ptr)) - (uint32_t)(model)))
+
+static mgfx_registry_t global_registry;
+static mg_uniform_t texturing_uniform = {0};
+
+/** Constructor to initialize the texture cache */
+__attribute__((constructor))
+void __mgfx_model_init(void)
+{
+    // Initialize the texture cache
+    hashtable_init(&global_registry.pipelines, 16, NULL);
+}
 
 static const mg_uniform_t *get_texturing_uniform()
 {
@@ -280,8 +326,9 @@ void mgfx_model_free(mgfx_model_t *model)
 
 static uint32_t get_buffer_count(mgfx_instance_config_t *config)
 {
-    assertf(config->buffer_count <= MGFX_MAX_BUFFER_COUNT, "Cannot instantiate model with %ld buffers (max %d)!", config->buffer_count, MGFX_MAX_BUFFER_COUNT);
+    if (config->disable_drawing) return 0;
 
+    assertf(config->buffer_count <= MGFX_MAX_BUFFER_COUNT, "Cannot instantiate model with %ld buffers (max %d)!", config->buffer_count, MGFX_MAX_BUFFER_COUNT);
     return config->buffer_count > 0 ? config->buffer_count : 1;
 }
 
@@ -452,8 +499,11 @@ mgfx_instance_t *mgfx_model_instantiate(mgfx_model_t *model, mgfx_instance_confi
         node->data = &model->nodes[i];
         node->instance = instance;
         memcpy(&node->transform, &node->data->transform, sizeof(mgfx_transform_t));
-        node->rsp_matrices = malloc_uncached(sizeof(mg_matrix_t) * instance->buffer_count);
-        mark_matrix_dirty(node);
+
+        if (instance->buffer_count) {
+            node->rsp_matrices = malloc_uncached(sizeof(mg_matrix_t) * instance->buffer_count);
+            mark_matrix_dirty(node);
+        }
     }
 
     if (model->state == NULL) {
@@ -625,6 +675,8 @@ static uint32_t draw_node_tree(mgfx_node_t *node, mgfx_drawing_state_t *drawing_
 
 void mgfx_instance_draw(mgfx_instance_t *instance)
 {
+    assertf(instance->buffer_count > 0, "Drawing is disabled on this model instance");
+
     mgfx_drawing_state_t drawing_state = {
         .material_filter = -1,
         .current_material = -1
@@ -635,6 +687,29 @@ void mgfx_instance_draw(mgfx_instance_t *instance)
     draw_node_tree(root_node, &drawing_state, false);
 
     // TODO: Alternative code path that sorts by materials first
+}
+
+static void blend_node(mgfx_node_t *dst, mgfx_node_t *a, mgfx_node_t *b, float t)
+{
+    fm_vec3_lerp(&dst->transform.position, &a->transform.position, &b->transform.position, t);
+    fm_vec3_lerp(&dst->transform.scale, &a->transform.scale, &b->transform.scale, t);
+    fm_quat_nlerp(&dst->transform.rotation, &a->transform.rotation, &b->transform.rotation, t);
+}
+
+void mgfx_instance_blend(mgfx_instance_t *dst, mgfx_instance_t *a, mgfx_instance_t *b, float t)
+{
+    assertf(dst->model == a->model && dst->model == b->model, "Instances must originate from the same model");
+    assertf(t >= 0.f && t <= 1.f, "Blend factor must be in [0..1]");
+
+    for (size_t i = 0; i < dst->model->nodes_count; i++) {
+        blend_node(&dst->nodes[i], &a->nodes[i], &b->nodes[i], t);
+    }
+
+    if (dst->buffer_count > 0) {
+        for (size_t i = 0; i < dst->model->nodes_count; i++) {
+            mark_matrix_dirty(&dst->nodes[i]);
+        }
+    }
 }
 
 mgfx_node_t *mgfx_node_get_parent(mgfx_node_t *node)
@@ -713,10 +788,283 @@ mgfx_mesh_t *mgfx_model_find_mesh(mgfx_model_t *model, const char *name)
     return NULL;
 }
 
-/** Constructor to initialize the texture cache */
-__attribute__((constructor))
-void __mgfx_model_init(void)
+uint32_t mgfx_model_get_animations_count(const mgfx_model_t *model)
 {
-    // Initialize the texture cache
-    hashtable_init(&global_registry.pipelines, 16, NULL);
+    return model->animations_count;
 }
+
+mgfx_animation_t *mgfx_model_get_animation(mgfx_model_t *model, uint32_t index)
+{
+    assertf(index < model->animations_count, "Animation index %ld is out of range: model has %ld animations", index, model->animations_count);
+    return &model->animations[index];
+}
+
+mgfx_animation_t *mgfx_model_find_animation(mgfx_model_t *model, const char *name)
+{
+    for (size_t i = 0; i < model->animations_count; i++) {
+        mgfx_animation_t *animation = &model->animations[i];
+        if (animation->name != NULL && strcmp(animation->name, name) == 0) {
+            return animation;
+        }
+    }
+    return NULL;
+}
+
+float mgfx_animation_get_duration(mgfx_animation_t *animation)
+{
+    return animation->duration;
+}
+
+static uint32_t get_animator_size(mgfx_animation_t *animation)
+{
+    return sizeof(mgfx_animator_t) + sizeof(mgfx_decoded_keyframe_t) * animation->tracks_count * 4;
+}
+
+mgfx_animator_t *mgfx_animator_create(mgfx_animation_t *animation, mgfx_instance_t *target)
+{
+    uint32_t size = get_animator_size(animation);
+    mgfx_animator_t *animator = calloc(1, size);
+    animator->target = target;
+    animator->animation = animation;
+    animator->speed = 1.0f;
+    animator->invalid_pose = true;
+    return animator;
+}
+
+void mgfx_animator_free(mgfx_animator_t *animator)
+{
+    free(animator);
+}
+
+bool mgfx_animator_is_looping(mgfx_animator_t *animator)
+{
+    return animator->is_looping;
+}
+
+void mgfx_animator_set_looping(mgfx_animator_t *animator, bool looping)
+{
+    animator->is_looping = looping;
+}
+
+float mgfx_animator_get_time(mgfx_animator_t *animator)
+{
+    return animator->time;
+}
+
+void mgfx_animator_set_time(mgfx_animator_t *animator, float time)
+{
+    assertf(time >= 0.0f, "Time must not be negative");
+    if (time < animator->time) {
+        animator->invalid_pose = true;
+    }
+    animator->time = time;
+}
+
+void mgfx_animator_set_speed(mgfx_animator_t *animator, float speed)
+{
+    assertf(speed >= 0.0f, "Speed must not be negative");
+    animator->speed = speed;
+}
+
+bool mgfx_animator_is_playing(mgfx_animator_t *animator)
+{
+    return animator->is_playing;
+}
+
+void mgfx_animator_set_playing(mgfx_animator_t *animator, bool playing)
+{
+    animator->is_playing = playing;
+}
+
+static void decode_normalized_u16(uint16_t *in, float *out, size_t count, float f1, float f2)
+{
+    for(size_t i=0; i<count; i++) {
+        out[i] = (in[i]*f1)+f2;
+    }
+}
+
+static void decode_quaternion(uint16_t *in, float *out)
+{
+    uint16_t values[3];
+    int max_component;
+    values[0] = in[0] & 0x7FFF;
+    values[1] = in[1] & 0x7FFF;
+    values[2] = in[2] & 0x7FFF;
+    max_component = (in[0]>>15) | (in[1]>>15<<1);
+    float decoded_values[3];
+    for (size_t i = 0; i < 3; i++) {
+        decoded_values[i] = (values[i]*0.000043159689f)-0.70710678f;
+    }
+    int16_t sign = (int16_t)in[2];
+    float mag2_decoded = (decoded_values[0]*decoded_values[0])+(decoded_values[1]*decoded_values[1])+(decoded_values[2]*decoded_values[2]);
+    float derived_component = copysignf(sqrtf(1.0f - mag2_decoded), (float)sign);
+    int src_component = 0;
+    for (size_t i = 0; i < 4; i++) {
+        if (i == max_component) {
+            out[i] = derived_component;
+        } else {
+            out[i] = decoded_values[src_component];
+            src_component++;
+        }
+    }
+}
+
+static void decode_cur_keyframe(mgfx_animator_t *animator)
+{
+    uint16_t track = animator->curr_frame.track;
+    mgfx_decoded_keyframe_t keyframe;
+    keyframe.time = animator->curr_frame.time;
+    switch (animator->animation->tracks[track] >> 14) {
+        case MGFX_ANIM_COMPONENT_POS:
+            decode_normalized_u16(animator->curr_frame.data, keyframe.data, 3, animator->animation->pos_f1, animator->animation->pos_f2);
+            keyframe.data[3] = 0.0f;
+            break;
+            
+        case MGFX_ANIM_COMPONENT_ROT:
+            decode_quaternion(animator->curr_frame.data, keyframe.data);
+            break;
+            
+        case MGFX_ANIM_COMPONENT_SCALE:
+            decode_normalized_u16(animator->curr_frame.data, keyframe.data, 3, animator->animation->scale_f1, animator->animation->scale_f2);
+            keyframe.data[3] = 0.0f;
+            break;
+          
+        default:
+            keyframe.data[0] = keyframe.data[1] = keyframe.data[2] = keyframe.data[3] = 0.0f;
+            break;
+    }
+    animator->frames[track*4] = animator->frames[(track*4)+1];
+    animator->frames[(track*4)+1] = animator->frames[(track*4)+2];
+    animator->frames[(track*4)+2] = animator->frames[(track*4)+3];
+    animator->frames[(track*4)+3] = keyframe;
+}
+
+static bool read_keyframe(mgfx_animator_t *animator)
+{
+    if (animator->prev_waiting_frame) {
+        if (!animator->done_decoding) {
+            decode_cur_keyframe(animator);
+        }
+    } else {
+        animator->prev_waiting_frame = true;
+    }
+    if (animator->frame_index >= animator->animation->keyframes_count) {
+        animator->done_decoding = true;
+        return false;
+    }
+    if (animator->target->model->animation_stream) {
+        uint32_t rom_addr = animator->target->model->animation_stream;
+        rom_addr += (uint32_t)animator->animation->keyframes;
+        rom_addr += animator->frame_index * sizeof(mgfx_keyframe_t);
+        data_cache_hit_writeback_invalidate(&animator->curr_frame, sizeof(mgfx_keyframe_t));
+        dma_read(&animator->curr_frame, rom_addr, sizeof(mgfx_keyframe_t));
+    } else {
+        memcpy(&animator->curr_frame, &animator->animation->keyframes[animator->frame_index], sizeof(mgfx_keyframe_t));
+    }
+    animator->frame_index++;
+    return true;
+}
+
+static void init_keyframes(mgfx_animator_t *animator)
+{
+    animator->frame_index = 0;
+    animator->prev_waiting_frame = false;
+    animator->done_decoding = false;
+    for(size_t i=0; i<(animator->animation->tracks_count*4)+1; i++) {
+        read_keyframe(animator);
+    }
+}
+
+static void fetch_needed_keyframes(mgfx_animator_t *animator)
+{
+    while(animator->curr_frame.time_req < animator->time) {
+        if(!read_keyframe(animator)) {
+            return;
+        }
+    }
+}
+
+static void apply_to_transform(mgfx_transform_t *transform, mgfx_decoded_keyframe_t *frames, uint32_t component, float weight)
+{
+    if (component == MGFX_ANIM_COMPONENT_ROT) {
+        fm_quat_nlerp(&transform->rotation, (fm_quat_t*)frames[1].data, (fm_quat_t*)frames[2].data, weight);
+        return;
+    }
+
+    fm_vec3_t *out = NULL;
+    switch(component) {
+        case MGFX_ANIM_COMPONENT_POS:
+            out = &transform->position;
+            break;
+            
+        case MGFX_ANIM_COMPONENT_SCALE:
+            out = &transform->scale;
+            break;
+            
+        default:
+            return;
+    }
+    
+    catmull_calc_vec(frames[0].data, frames[1].data, frames[2].data, frames[3].data, out->v, weight, 3);
+}
+
+static void calc_anim_pose(mgfx_animator_t *animator)
+{
+    for (size_t i = 0; i < animator->animation->tracks_count; i++) {
+        uint32_t component = animator->animation->tracks[i] >> 14;
+        uint16_t node_index = animator->animation->tracks[i] & 0x3FFF;
+        mgfx_transform_t *transform = &animator->target->nodes[node_index].transform;
+        mgfx_decoded_keyframe_t *curr_frame = &animator->frames[i*4];
+        float time = curr_frame[1].time;
+        float time_next = curr_frame[2].time;
+        float weight = (time == time_next) ? 0.0f : (animator->time - time) / (time_next - time);
+        assert(weight <= 1.0f && weight >= 0.0f);
+        
+        apply_to_transform(transform, curr_frame, component, weight);
+    }
+}
+
+void mgfx_animator_update(mgfx_animator_t *animator, float deltatime)
+{
+    if (!animator->is_playing || animator->speed == 0.0f) {
+        if (!animator->invalid_pose) {
+            return;
+        }
+        if (animator->time >= animator->animation->duration) {
+            animator->time = animator->animation->duration;
+        }
+
+        init_keyframes(animator);
+        fetch_needed_keyframes(animator);
+        calc_anim_pose(animator);
+        animator->invalid_pose = false;
+        return;
+    }
+
+    animator->time += animator->speed * deltatime;
+    if (animator->time >= animator->animation->duration) {
+        if (animator->is_looping) {
+            while (animator->time >= animator->animation->duration) {
+                animator->time -= animator->animation->duration;
+            }
+            animator->invalid_pose = true;
+        } else {
+            animator->time = animator->animation->duration;
+            animator->is_playing = false;
+        }
+    }
+    if (animator->invalid_pose) {
+        init_keyframes(animator);
+        animator->invalid_pose = false;
+    }
+    fetch_needed_keyframes(animator);
+    calc_anim_pose(animator);
+}
+
+/// @cond
+extern inline void mgfx_instance_blend_with(mgfx_instance_t *a, mgfx_instance_t *b, float t);
+extern inline void mgfx_animator_seek(mgfx_animator_t *animator, float time);
+extern inline void mgfx_animator_play(mgfx_animator_t *animator);
+extern inline void mgfx_animator_pause(mgfx_animator_t *animator);
+extern inline void mgfx_animator_unpause(mgfx_animator_t *animator);
+/// @endcond

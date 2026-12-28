@@ -106,39 +106,4 @@ typedef struct mgfx_animation_s {
     mgfx_keyframe_t *keyframes;     ///< Pointer to animation keyframes, or NULL if animations are streamed
 } mgfx_animation_t;
 
-/** @brief Decoded data for a keyframe */
-typedef struct mgfx_decoded_keyframe_s {
-    float time;     ///< Time of keyframe
-    float data[4];  ///< Data for keyframe
-} mgfx_decoded_keyframe_t;
-
-typedef struct mgfx_animation_instance_s {
-    int32_t index;                      ///< Index of animation playing
-    float time;                         ///< Current time of animation
-    bool invalid_pose;                  ///< Whether this animation needs to recalculate a pose
-    bool loop;                          ///< Whether this animation loops
-    bool paused;                        ///< Whether this animation is active
-    bool prev_waiting_frame;            ///< Whether there is a previous waiting frame
-    bool done_decoding;                 ///< Whether there are more keyframes to read
-    float speed;                        ///< The speed of an animation
-    uint32_t frame_idx;                 ///< Index of next keyframe to read
-    mgfx_decoded_keyframe_t *frames;    ///< Buffer for decoded keyframes
-    mgfx_keyframe_t *curr_frame;        ///< Buffer for keyframe waiting to be copied
-} mgfx_animation_instance_t;
-
-typedef struct mgfx_node_s {
-    mgfx_node_data_t *data;
-    mgfx_instance_t *instance;
-    mgfx_transform_t transform;
-    uint32_t flags;
-    mg_matrix_t *rsp_matrices;
-} mgfx_node_t;
-
-typedef struct mgfx_instance_s {
-    mgfx_model_t *model;
-    mgfx_node_t *nodes;
-    uint32_t buffer_count;
-    uint32_t current_buffer;
-} mgfx_instance_t;
-
 #endif
