@@ -138,9 +138,6 @@ void mgfx_free(mgfx_model_t *model)
     if (model->meshes) {
         free(model->meshes);
     }
-    if (model->skins) {
-        free(model->skins);
-    }
     if (model->nodes) {
         free(model->nodes);
     }
@@ -172,8 +169,6 @@ void mgfx_write_header(mgfx_model_t *model, FILE *out)
     w32(out, model->matdb_size);
     w32(out, model->animations_count);
     w32_placeholderf(out, "animations");
-    w32(out, model->skins_count);
-    w32_placeholderf(out, "skins");
     if(flag_anim_stream) { // animation_stream
         w32(out, 1);
     } else {
@@ -284,7 +279,6 @@ void mgfx_write_node(mgfx_node_data_t *node, FILE *out, uint32_t index)
     w32(out, node->children_count);
     w32_placeholderf(out, "node%d_children", index);
     w32(out, node->mesh_index);
-    w32(out, node->skin_index);
     write_node_transform(&node->transform, out);
 }
 
@@ -382,23 +376,6 @@ void mgfx_write_animations(mgfx_model_t *model, FILE *out, FILE *anim_out)
     }
 }
 
-void mgfx_write_skins(mgfx_model_t *model, FILE *out)
-{
-    walign(out, 4);
-    placeholder_set(out, "skins");
-    for(uint32_t i = 0; i < model->skins_count; i++) {
-        placeholder_set(out, "skin%d", i);
-        w32(out, model->skins[i].joints_count);
-        w32_placeholderf(out, "skin%d_joints", i);
-    }
-    for(uint32_t i = 0; i < model->skins_count; i++) {
-        placeholder_set(out, "skin%d_joints", i);
-        for(uint32_t j = 0; j < model->skins[i].joints_count; j++) {
-            w32(out, model->skins[i].joint_indices[j]);
-        }
-    }
-}
-
 void mgfx_write(mgfx_model_t *model, FILE *out, FILE *anim_out)
 {
     mgfx_write_header(model, out);
@@ -406,7 +383,6 @@ void mgfx_write(mgfx_model_t *model, FILE *out, FILE *anim_out)
     mgfx_write_nodes(model, out);
     mgfx_write_materials(model, out);
     mgfx_write_animations(model, out, anim_out);
-    mgfx_write_skins(model, out);
     placeholder_clear();
 }
 
@@ -438,11 +414,6 @@ void convert_node(cgltf_data *data, mgfx_model_t *model, cgltf_node *in_node, mg
     } else {
         out_node->mesh_index = MGFX_INDEX_MISSING;
     }
-    if (in_node->skin) {
-        out_node->skin_index = cgltf_skin_index(data, in_node->skin);
-    } else {
-        out_node->skin_index = MGFX_INDEX_MISSING;
-    }
 
     //Copy translation
     out_node->transform.position.v[0] = in_node->translation[0] * POS_SCALE;
@@ -471,7 +442,6 @@ void convert_root_node(cgltf_scene *scene, cgltf_data *data, mgfx_model_t *model
         root_node->children_indices = calloc(scene->nodes_count, sizeof(uint32_t));
         make_node_idx_list(data, scene->nodes, scene->nodes_count, &root_node->children_indices);
         root_node->mesh_index = MGFX_INDEX_MISSING;
-        root_node->skin_index = MGFX_INDEX_MISSING;
         //Initialize rotation to identity quaternion
         fm_quat_identity(&root_node->transform.rotation);
         //Initialize scale to default
@@ -485,16 +455,6 @@ void convert_root_node(cgltf_scene *scene, cgltf_data *data, mgfx_model_t *model
     } else {
         model->root_node_index = cgltf_node_index(data, scene->nodes[0]);
     }
-}
-
-int convert_skin(cgltf_data *data, cgltf_skin *in_skin, mgfx_skin_t *out_skin)
-{
-    out_skin->joints_count = in_skin->joints_count;
-    out_skin->joint_indices = calloc(in_skin->joints_count, sizeof(uint32_t));
-    for(uint32_t i = 0; i < out_skin->joints_count; i++) {
-        out_skin->joint_indices[i] = cgltf_node_index(data, in_skin->joints[i]);
-    }
-    return 0;
 }
 
 void normalize_vector(float *vec, size_t num_elements)
@@ -1228,31 +1188,6 @@ int convert(const char *infn, const char *outfn)
                 fprintf(stderr, "Error: failed converting mesh %zd\n", i);
             }
             goto error;
-        }
-    }
-    // Convert skins
-    model->skins_count = data->skins_count;
-    if(model->skins_count != 0) {
-        model->skins = calloc(data->skins_count, sizeof(mgfx_skin_t));
-        for(size_t i = 0; i < data->skins_count; i++) {
-            if(data->skins[i].joints_count == 0) {
-                continue;
-            }
-            if (flag_verbose) {
-                if (data->skins[i].name != NULL) {
-                    printf("Converting skin %s\n", data->skins[i].name);
-                } else {
-                    printf("Converting skin %zd\n", i);
-                }
-            }
-            if(convert_skin(data, &data->skins[i], &model->skins[i]) != 0) {
-                if (data->skins[i].name != NULL) {
-                    fprintf(stderr, "Error: failed converting skin %s\n", data->skins[i].name);
-                } else {
-                    fprintf(stderr, "Error: failed converting skin %zd\n", i);
-                }
-                goto error;
-            }
         }
     }
     // Convert nodes

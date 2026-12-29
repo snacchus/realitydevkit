@@ -164,11 +164,6 @@ static void load_animations(mgfx_model_t *model)
     }
 }
 
-static void load_skins(mgfx_model_t *model)
-{
-    model->skins = PTR_DECODE(model, model->skins);    
-}
-
 static mgfx_model_t *load_model(void *buf, int sz, const char* fn)
 {
     mgfx_model_t *model = buf;
@@ -180,7 +175,6 @@ static mgfx_model_t *load_model(void *buf, int sz, const char* fn)
     load_nodes(model);
     load_materials(model);
     load_animations(model);
-    load_skins(model);
 
     data_cache_hit_writeback(model, sz);
 
@@ -297,18 +291,12 @@ static void unload_animations(mgfx_model_t *model)
     model->animations = PTR_ENCODE(model, model->animations);
 }
 
-static void unload_skins(mgfx_model_t *model)
-{
-    model->skins = PTR_ENCODE(model, model->skins);    
-}
-
 static void unload_model(mgfx_model_t *model)
 {
     unload_meshes(model);
     unload_nodes(model);
     unload_materials(model);
     unload_animations(model);
-    unload_skins(model);
 }
 
 void mgfx_model_free(mgfx_model_t *model)

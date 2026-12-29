@@ -11,7 +11,6 @@ typedef struct mgfx_instance_s mgfx_instance_t;
 typedef struct mgfx_submesh_s mgfx_submesh_t;
 typedef struct mgfx_mesh_s mgfx_mesh_t;
 typedef struct mgfx_node_s mgfx_node_t;
-typedef struct mgfx_skin_s mgfx_skin_t;
 typedef struct mgfx_animation_s mgfx_animation_t;
 typedef struct mgfx_animator_s mgfx_animator_t;
 

@@ -51,7 +51,6 @@ typedef struct mgfx_node_data_s {
     uint32_t children_count;
     uint32_t *children_indices;
     int32_t mesh_index;
-    int32_t skin_index;
     mgfx_transform_t transform;
 } mgfx_node_data_t;
 
@@ -72,16 +71,9 @@ typedef struct mgfx_model_s {
     uint32_t matdb_size;
     uint32_t animations_count;
     mgfx_animation_t *animations;
-    uint32_t skins_count;
-    mgfx_skin_t *skins;
     uint32_t animation_stream;
     mgfx_model_state_t *state;
 } mgfx_model_t;
-
-typedef struct mgfx_skin_s {
-    uint32_t joints_count;
-    uint32_t *joint_indices;
-} mgfx_skin_t;
 
 /** @brief A keyframe of an animation */
 typedef struct mgfx_keyframe_s {
